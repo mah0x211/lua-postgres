@@ -77,7 +77,8 @@ function Canceler:cancel()
     -- send cancel message
     local len
     len, err, timeout = sock:send(self.msg)
-    if not len then
+    -- see Connection:send about the results of sock:send
+    if not len or err or timeout then
         sock:close()
         return false, err, timeout
     end

@@ -399,7 +399,10 @@ function Connection:send(s)
     end
 
     local len, err, timeout = self.sock:send(s)
-    if not len then
+    -- the send succeeded only if it reports neither an error nor a timeout;
+    -- a timeout means that only part of s was sent. net before 0.42.0 returns
+    -- no values when the peer has closed.
+    if not len or err or timeout then
         return false, err, timeout
     end
     self.ready_for_query = nil
