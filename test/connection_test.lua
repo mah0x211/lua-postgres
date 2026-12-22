@@ -274,17 +274,25 @@ function testcase.recv_after_command_complete()
     assert.equal(nnotice, 2)
     assert.equal(assert(c:recv()).type, 'ReadyForQuery')
 
-    -- test that a notification that precedes ReadyForQuery is not lost
+    -- test that a notification that precedes ReadyForQuery is passed to the
+    -- receiver only once, even if it times out after the notification
+    local payloads = {}
+    c:set_notification_receiver(function(v)
+        payloads[#payloads + 1] = v.payload
+    end)
     c.ready_for_query = nil
     c.is_extended_query = true
-    assert(peer:send(complete .. message('A', htonl(1) .. 'ch\0msg\0') .. ready))
-    for _, typ in ipairs({
-        'CommandComplete',
-        'NotificationResponse',
-        'ReadyForQuery',
-    }) do
-        assert.equal(assert(c:recv()).type, typ)
-    end
+    assert(peer:send(complete .. message('A', htonl(1) .. 'ch\0msg\0')))
+    local res, err, timeout = c:recv()
+    assert.is_nil(res)
+    assert.is_nil(err)
+    assert.is_true(timeout)
+    assert(peer:send(ready))
+    assert.equal(assert(c:recv()).type, 'CommandComplete')
+    assert.equal(assert(c:recv()).type, 'ReadyForQuery')
+    assert.equal(payloads, {
+        'msg',
+    })
 
     -- test that CommandComplete of a simple query is returned immediately
     c.ready_for_query = nil
@@ -297,13 +305,105 @@ function testcase.recv_after_command_complete()
     assert(peer:send(complete))
     peer:close()
     for _ = 1, 2 do
-        local err, timeout
         msg, err, timeout = c:recv()
         assert.is_nil(msg)
         assert.is_nil(err)
         assert.is_nil(timeout)
     end
     c:close(true)
+end
+
+function testcase.set_notification_receiver()
+    local c = assert(new_connection())
+    local other = assert(new_connection())
+    -- send the notifications, and wait until the server delivers them to the
+    -- idle connection
+    local function notify(...)
+        for _, payload in ipairs({
+            ...,
+        }) do
+            assert(other:query(("NOTIFY test_ch, '%s'"):format(payload)))
+            assert(other:wait_ready())
+        end
+        assert(other:query('SELECT pg_sleep(0.1)'))
+        assert(other:wait_ready())
+    end
+    assert(c:set_recv_timeout(2))
+    assert(c:query('LISTEN test_ch'))
+    assert(c:wait_ready())
+
+    local msgs = {}
+    local function receiver(msg)
+        msgs[#msgs + 1] = {
+            type = msg.type,
+            pid = msg.pid,
+            channel = msg.channel,
+            payload = msg.payload,
+        }
+    end
+    local function notification(pid, payload)
+        return {
+            type = 'NotificationResponse',
+            pid = pid,
+            channel = 'test_ch',
+            payload = payload,
+        }
+    end
+
+    -- test that the notifications do not affect the response to a query,
+    -- regardless of whether the receiver is set
+    for _, fn in ipairs({
+        false,
+        receiver,
+    }) do
+        c:set_notification_receiver(fn or nil)
+        msgs = {}
+
+        -- simple query
+        notify('a', 'b')
+        assert.equal(select_values(c, 'SELECT 1'), {
+            '1',
+        })
+        assert.equal(assert(c:next()).type, 'ReadyForQuery')
+
+        -- parameterized query
+        notify('c')
+        local res = assert(c:query('SELECT ${v}', {
+            v = 'foo',
+        }))
+        assert.equal(res.type, 'RowDescription')
+        assert.is_true(c:wait_ready())
+
+        -- ping
+        notify('d')
+        assert.is_true(c:ping())
+
+        -- notification sent by the connection itself
+        res = assert(c:query("NOTIFY test_ch, 'e'"))
+        assert.equal(res.type, 'CommandComplete')
+        assert.equal(assert(c:next()).type, 'ReadyForQuery')
+
+        assert.equal(msgs, fn and {
+            notification(other:backend_pid(), 'a'),
+            notification(other:backend_pid(), 'b'),
+            notification(other:backend_pid(), 'c'),
+            notification(other:backend_pid(), 'd'),
+            notification(c:backend_pid(), 'e'),
+        } or {})
+    end
+
+    -- test that the receiver is removed
+    c:set_notification_receiver()
+    msgs = {}
+    notify('f')
+    assert.is_true(c:ping())
+    assert.equal(msgs, {})
+
+    -- test that throws an error if the receiver is invalid
+    local err = assert.throws(c.set_notification_receiver, c, 'foo')
+    assert.match(err, 'notificationfn must be function or nil')
+    c:close()
+    other:close()
 end
 
 function testcase.wait_ready()

@@ -139,6 +139,30 @@ if `nil` is passed, the default notice function is used.
     ```
 
 
+## connection:set_notification_receiver( notificationfn )
+
+set a callback to receive the notifications of the channels that the connection listens to with the `LISTEN` command.  
+if `nil` is passed, the notifications are discarded. this is the default.
+
+the notifications are received only while a method of the connection is receiving messages from the server, such as `connection:query()`, `connection:next()` or `connection:ping()`. they are not returned as the result of these methods.
+
+**NOTE:** do not use the connection in the callback, because it is called while the response to a query is being received.
+
+**Parameters**
+
+- `notificationfn:function`: notification function as the following signature;  
+    ```lua
+    --- notification function
+    --- @param msg postgres.message.notification_response
+    ---  * msg.pid integer: process ID of the backend that sent the notification
+    ---  * msg.channel string: channel name
+    ---  * msg.payload string: payload string
+    function notificationfn( msg )
+        --- do something
+    end
+    ```
+
+
 ## oldfn = connection:trace( tracefn )
 
 set a callback to trace client/server communication.  
@@ -285,6 +309,7 @@ this method will return the `postgres.message` object except the following messa
 - `DataRow`
 - `CloseComplete`
 - `NoticeResponse`
+- `NotificationResponse`
 
 **Returns**
 

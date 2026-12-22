@@ -93,6 +93,23 @@ function testcase.get()
     assert.is_nil(again)
 end
 
+function testcase.get_notified_connection()
+    local pool = assert(new_pool(2, 2))
+    local conn = assert(pool:get())
+    local other = assert(pool:get())
+    assert(conn:query('LISTEN test_ch'))
+    assert(conn:wait_ready())
+    assert(pool:release(conn))
+
+    -- test that an idle connection that has received a notification is alive
+    assert(other:query("NOTIFY test_ch, 'msg'"))
+    assert(other:wait_ready())
+    assert(other:query('SELECT pg_sleep(0.1)'))
+    assert(other:wait_ready())
+    assert.equal(assert(pool:get()), conn)
+    pool:close()
+end
+
 function testcase.release()
     local pool = assert(new_pool(2, 1))
     local conn1 = assert(pool:get())

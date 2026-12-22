@@ -70,6 +70,7 @@ end
 --- @field private conninfo string url encoded connection info string
 --- @field private uri table<string, string> connection uri table
 --- @field private noticefn fun(postgres.message.error_response)
+--- @field private notificationfn? fun(postgres.message.notification_response)
 --- @field private tracefn? fun(from:string, msg:string)
 --- @field private parameter_statuses table<string, string>
 --- @field private ready_for_query_status string
@@ -425,6 +426,7 @@ end
 --- if the following message types are received;
 ---   * ParameterStatus: update runtime parameters
 ---   * NoticeResponse: update notice field
+---   * NotificationResponse: pass it to the notification receiver
 ---   * ReadyForQuery: update status and ready field
 ---
 --- if a message type is other than the above message types
@@ -470,10 +472,9 @@ function Connection:recv()
         elseif not msg then
             self.buf = complete_data .. self.buf
             return nil, err
-        elseif complete and
-            (msg.type == 'ReadyForQuery' or msg.type == 'NotificationResponse') then
+        elseif complete and msg.type == 'ReadyForQuery' then
             -- the extended query succeeded, because an ErrorResponse message
-            -- precedes these messages if it fails. this message is left in the
+            -- precedes this message if it fails. this message is left in the
             -- buffer to be returned by the next call
             return complete
         else
@@ -491,6 +492,12 @@ function Connection:recv()
                 self.parameter_statuses[msg.name] = msg.value
             elseif msg.type == 'NoticeResponse' then
                 self.noticefn(msg)
+            elseif msg.type == 'NotificationResponse' then
+                -- a notification is not a response to the query, and is
+                -- discarded if the receiver is not set
+                if self.notificationfn then
+                    self.notificationfn(msg)
+                end
             elseif msg.type == 'CommandComplete' and self.is_extended_query then
                 msg.conn = self
                 complete = msg
@@ -609,6 +616,14 @@ function Connection:set_notice_receiver(noticefn)
         error('noticefn must be function')
     end
     self.noticefn = noticefn
+end
+
+--- set_notification_receiver
+--- @param notificationfn? fun(msg:postgres.message.notification_response)
+function Connection:set_notification_receiver(notificationfn)
+    assert(notificationfn == nil or type(notificationfn) == 'function',
+           'notificationfn must be function or nil')
+    self.notificationfn = notificationfn
 end
 
 --- trace
