@@ -77,6 +77,7 @@ end
 --- @field private error_response postgres.message.error_response
 --- @field private buf string
 --- @field private ready_for_query postgres.message.ready_for_query?
+--- @field private is_extended_query boolean? true until the ReadyForQuery message for the extended query is received
 local Connection = {}
 
 --- init
@@ -420,6 +421,10 @@ end
 ---
 --- if a message type is other than the above message types
 --- except ReadyForQuery, return the message
+---
+--- the server commits an extended query after sending a CommandComplete message,
+--- so an ErrorResponse message may follow it. in this case, the ErrorResponse
+--- message is returned instead of the CommandComplete message.
 --- @return postgres.message? msg
 --- @return any err
 --- @return boolean? timeout
@@ -428,6 +433,10 @@ function Connection:recv()
         return nil, errorf('connection is closed')
     end
 
+    -- CommandComplete message of the extended query and its data. it is held
+    -- until the type of the following message is known
+    local complete
+    local complete_data = ''
     while not self.ready_for_query do
         local msg, err, again, required = decode_message(self.buf)
         if again then
@@ -443,7 +452,7 @@ function Connection:recv()
                 s, err, timeout = self.sock:recv()
                 if not s then
                     -- keep the received data to resume after a timeout
-                    self.buf = concat(chunks)
+                    self.buf = complete_data .. concat(chunks)
                     return nil, err, timeout
                 end
                 chunks[#chunks + 1] = s
@@ -451,7 +460,14 @@ function Connection:recv()
             until len >= required
             self.buf = concat(chunks)
         elseif not msg then
+            self.buf = complete_data .. self.buf
             return nil, err
+        elseif complete and
+            (msg.type == 'ReadyForQuery' or msg.type == 'NotificationResponse') then
+            -- the extended query succeeded, because an ErrorResponse message
+            -- precedes these messages if it fails. this message is left in the
+            -- buffer to be returned by the next call
+            return complete
         else
             -- consume bufferered data
             local data = sub(self.buf, 1, msg.consumed)
@@ -467,9 +483,14 @@ function Connection:recv()
                 self.parameter_statuses[msg.name] = msg.value
             elseif msg.type == 'NoticeResponse' then
                 self.noticefn(msg)
+            elseif msg.type == 'CommandComplete' and self.is_extended_query then
+                msg.conn = self
+                complete = msg
+                complete_data = data
             else
                 if msg.type == 'ReadyForQuery' then
                     self.ready_for_query = msg
+                    self.is_extended_query = nil
                 end
                 msg.conn = self
                 return msg
@@ -872,6 +893,7 @@ function Connection:extended_query(query, values, max_rows)
     if not ok then
         return nil, err, timeout
     end
+    self.is_extended_query = true
 
     -- wait for ParseComplete and BindComplete messages
     local target = 'ParseComplete'

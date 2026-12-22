@@ -178,6 +178,134 @@ function testcase.query_after_parameterized_query()
     c:close()
 end
 
+function testcase.commit_error_of_parameterized_query()
+    local c = assert(new_connection())
+    assert(c:query([[
+        CREATE TEMP TABLE deferred_tbl (
+            id text UNIQUE DEFERRABLE INITIALLY DEFERRED
+        )
+    ]]))
+
+    -- test that ErrorResponse is returned instead of CommandComplete if the
+    -- commit fails. a deferred constraint is checked on commit.
+    local params = {
+        a = 'foo',
+    }
+    local res = assert(c:query('INSERT INTO deferred_tbl VALUES (${a}), (${a})',
+                               params))
+    assert.equal(res.type, 'ErrorResponse')
+    assert.match(res.message, 'duplicate key value')
+    assert.equal(c:error_message(), res)
+    assert.equal(assert(c:next()).type, 'ReadyForQuery')
+
+    -- test that rows report the error as well
+    for _, method in ipairs({
+        'next',
+        'close',
+    }) do
+        res = assert(c:query(
+                         'INSERT INTO deferred_tbl VALUES (${a}), (${a}) RETURNING id',
+                         params))
+        assert.equal(res.type, 'RowDescription')
+        local rows = assert(res:get_rows())
+        assert.is_true(rows:next())
+        assert.is_true(rows:next())
+        local ok, err, timeout = rows[method](rows)
+        assert.is_false(ok)
+        assert.match(err, 'duplicate key value')
+        assert.is_nil(timeout)
+        assert.is_nil(rows.complete)
+        assert.is_true(c:wait_ready())
+    end
+
+    -- test that CommandComplete and ReadyForQuery are returned if the commit
+    -- succeeds
+    res = assert(c:query('INSERT INTO deferred_tbl VALUES (${a})', params))
+    assert.equal(res.type, 'CommandComplete')
+    assert.is_nil(c:status())
+    assert.equal(assert(c:next()).type, 'ReadyForQuery')
+    assert.equal(c:status(), 'idle')
+    c:close()
+end
+
+function testcase.recv_after_command_complete()
+    local function message(typ, body)
+        return typ .. htonl(4 + #body) .. body
+    end
+    local complete = message('C', 'INSERT 0 1\0')
+    local notice = message('N', 'SNOTICE\0VNOTICE\0C00000\0Mhello\0\0')
+    local failure = message('E', 'SERROR\0VERROR\0C23505\0Mfailed\0\0')
+    local ready = message('Z', 'I')
+    local c, peer = new_paired_connection()
+    local nnotice = 0
+    c:set_notice_receiver(function()
+        nnotice = nnotice + 1
+    end)
+    assert(c:set_recv_timeout(0.05))
+
+    -- test that CommandComplete of an extended query is not returned until the
+    -- following message is received, even if a notice is received
+    c.is_extended_query = true
+    for _, s in ipairs({
+        complete,
+        notice,
+        failure:sub(1, 8),
+    }) do
+        assert(peer:send(s))
+        local msg, err, timeout = c:recv()
+        assert.is_nil(msg)
+        assert.is_nil(err)
+        assert.is_true(timeout)
+    end
+    assert.equal(nnotice, 1)
+    assert(peer:send(failure:sub(9) .. ready))
+    local msg = assert(c:recv())
+    assert.equal(msg.type, 'ErrorResponse')
+    assert.equal(msg.message, 'failed')
+    assert.equal(assert(c:recv()).type, 'ReadyForQuery')
+
+    -- test that CommandComplete is returned if ReadyForQuery follows it
+    c.ready_for_query = nil
+    c.is_extended_query = true
+    assert(peer:send(complete .. notice .. ready))
+    msg = assert(c:recv())
+    assert.equal(msg.type, 'CommandComplete')
+    assert.equal(msg.conn, c)
+    assert.equal(nnotice, 2)
+    assert.equal(assert(c:recv()).type, 'ReadyForQuery')
+
+    -- test that a notification that precedes ReadyForQuery is not lost
+    c.ready_for_query = nil
+    c.is_extended_query = true
+    assert(peer:send(complete .. message('A', htonl(1) .. 'ch\0msg\0') .. ready))
+    for _, typ in ipairs({
+        'CommandComplete',
+        'NotificationResponse',
+        'ReadyForQuery',
+    }) do
+        assert.equal(assert(c:recv()).type, typ)
+    end
+
+    -- test that CommandComplete of a simple query is returned immediately
+    c.ready_for_query = nil
+    assert(peer:send(complete))
+    assert.equal(assert(c:recv()).type, 'CommandComplete')
+
+    -- test that CommandComplete is not returned if the peer closes the
+    -- connection before the following message, the result is unknown
+    c.is_extended_query = true
+    assert(peer:send(complete))
+    peer:close()
+    for _ = 1, 2 do
+        local err, timeout
+        msg, err, timeout = c:recv()
+        assert.is_nil(msg)
+        assert.is_nil(err)
+        assert.is_nil(timeout)
+    end
+    c:close(true)
+end
+
 function testcase.send_failure()
     local c = assert(new_connection())
     local admin = assert(new_connection())
