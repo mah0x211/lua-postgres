@@ -516,6 +516,52 @@ function testcase.usable_after_unsent_timeout()
     c:close()
 end
 
+function testcase.flush()
+    local c = assert(new_connection())
+    assert(c:set_recv_timeout(1))
+
+    -- test that the flush does not change the state of the connection
+    for _, v in ipairs({
+        {
+            status = 'idle',
+        },
+        {
+            query = 'BEGIN',
+            status = 'transaction',
+        },
+        {
+            query = 'SELECT 1/0',
+            status = 'failed_transaction',
+        },
+        {
+            query = 'ROLLBACK',
+            status = 'idle',
+        },
+    }) do
+        if v.query then
+            assert(c:query(v.query))
+            assert(c:wait_ready())
+        end
+        assert.is_true(c:flush())
+        assert.equal(c:status(), v.status)
+        assert.is_true(c:wait_ready())
+    end
+
+    -- test that the connection can be used after the flush
+    assert.equal(select_values(c, 'SELECT 1'), {
+        '1',
+    })
+
+    -- test that the connection does not become ready by the flush while the
+    -- response is not read
+    assert(c:query('SELECT 1'))
+    assert.is_true(c:flush())
+    assert.is_nil(c:status())
+    assert.is_true(c:wait_ready())
+    assert.equal(c:status(), 'idle')
+    c:close()
+end
+
 function testcase.get_cancel()
     local c = assert(new_connection())
 

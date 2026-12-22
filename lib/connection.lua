@@ -627,10 +627,14 @@ end
 --- @return any err
 --- @return boolean? timeout
 function Connection:flush()
+    local ready_for_query = self.ready_for_query
     local ok, err, timeout = self:send(encode_flush())
     if not ok then
         return false, err, timeout
     end
+    -- the server does not respond to a flush message, so the connection remains
+    -- in the same state
+    self.ready_for_query = ready_for_query
     return true
 end
 
