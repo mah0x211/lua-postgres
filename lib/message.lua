@@ -22,6 +22,7 @@
 --- assign to local
 local sub = string.sub
 local errorf = require('error').format
+local ntohl = require('postgres.ntohl')
 local setmetatable = setmetatable
 
 --- @class postgres.message
@@ -67,21 +68,39 @@ local DECODER = {
     T = require('postgres.message.row_description').decode,
 }
 
+--- all messages have the following fields at the head
+---   Byte1
+---     Identifies the message type.
+---
+---   Int32
+---     Length of message contents in bytes, including self.
+---
+local HEADER_SIZE = 5
+
 --- decode_message
 --- @param s string
 --- @return table? msg
 --- @return any err
 --- @return boolean? again
+--- @return integer? required number of bytes that s must have to proceed with
+---                           decoding. it is returned only if again is true
 local function decode(s)
     if #s < 1 then
-        return nil, nil, true
+        return nil, nil, true, HEADER_SIZE
     end
 
     local decoder = DECODER[sub(s, 1, 1)]
     if not decoder then
         return nil, errorf('unknown message type')
     end
-    return decoder(s)
+
+    local msg, err, again = decoder(s)
+    if again then
+        -- the size of the message is unknown until the header is received
+        return nil, nil, true,
+               #s < HEADER_SIZE and HEADER_SIZE or ntohl(sub(s, 2, 5)) + 1
+    end
+    return msg, err
 end
 
 return {
