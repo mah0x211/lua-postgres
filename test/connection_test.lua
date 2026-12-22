@@ -432,6 +432,90 @@ function testcase.send_failure()
     admin:close()
 end
 
+function testcase.close_after_partial_send()
+    -- the peer does not read, so that the message fills the socket buffers
+    local c, peer = new_paired_connection()
+    assert(peer:send('Z' .. htonl(5) .. 'I'))
+    assert(c:wait_ready())
+    assert.equal(c:status(), 'idle')
+    assert(c:set_send_timeout(0.05))
+    local res, err, timeout = c:query("SELECT '" .. rep('x', 32 * 1024 * 1024) ..
+                                          "'")
+    assert.is_nil(res)
+    assert.is_nil(err)
+    assert.is_true(timeout)
+
+    -- test that the connection is closed
+    assert.is_false(c:is_connected())
+    assert.is_nil(c:status())
+
+    -- test that the following operations fail without waiting for a response
+    res, err, timeout = c:query('SELECT 1')
+    assert.is_nil(res)
+    assert.match(err, 'connection is closed')
+    assert.is_nil(timeout)
+    for _, method in ipairs({
+        'ping',
+        'wait_ready',
+        'flush',
+    }) do
+        local ok
+        ok, err, timeout = c[method](c)
+        assert.is_false(ok)
+        assert.match(err, 'connection is ')
+        assert.is_nil(timeout)
+    end
+    assert.is_true(c:close())
+    peer:close()
+
+    -- test that close returns false if the terminate message has been sent
+    -- partially. the message is too small to fill the socket buffers, so the
+    -- result of the socket is replaced.
+    c = assert(new_connection())
+    local sock = c.sock
+    local nclose = 0
+    c.sock = {
+        send = function()
+            return 1, nil, true
+        end,
+        close = function()
+            nclose = nclose + 1
+            return sock:close()
+        end,
+    }
+    local ok
+    ok, err, timeout = c:close()
+    assert.is_false(ok)
+    assert.is_nil(err)
+    assert.is_true(timeout)
+    assert.is_false(c:is_connected())
+    assert.equal(nclose, 1)
+end
+
+function testcase.usable_after_unsent_timeout()
+    local c = assert(new_connection())
+
+    -- test that the connection can be used if the send has timed out before
+    -- sending anything. this depends on the state of the socket buffer, so the
+    -- result of the socket is replaced.
+    local sock = c.sock
+    c.sock = {
+        send = function()
+            return 0, nil, true
+        end,
+    }
+    local res, err, timeout = c:query('SELECT 1')
+    c.sock = sock
+    assert.is_nil(res)
+    assert.is_nil(err)
+    assert.is_true(timeout)
+    assert.equal(c:status(), 'idle')
+    assert.equal(select_values(c, 'SELECT 1'), {
+        '1',
+    })
+    c:close()
+end
+
 function testcase.get_cancel()
     local c = assert(new_connection())
 

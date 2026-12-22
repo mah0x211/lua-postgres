@@ -118,7 +118,7 @@ function Connection:init(conninfo)
     local ok
     ok, err, timeout = self:startup()
     if not ok then
-        sock:close()
+        self:close(true)
         return nil, err, timeout
     end
 
@@ -389,6 +389,8 @@ function Connection:password_message(pswd)
 end
 
 --- send sends a message to the connection.
+--- if it times out after a part of the message has been sent, the connection is
+--- closed because the rest of the message cannot be sent later.
 --- @param s string
 --- @return boolean ok
 --- @return any err
@@ -403,6 +405,12 @@ function Connection:send(s)
     -- a timeout means that only part of s was sent. net before 0.42.0 returns
     -- no values when the peer has closed.
     if not len or err or timeout then
+        if timeout and len ~= 0 then
+            -- the server keeps waiting for the rest of the message, and takes
+            -- the next message as a part of it
+            self.ready_for_query = nil
+            self:close(true)
+        end
         return false, err, timeout
     end
     self.ready_for_query = nil
@@ -517,9 +525,12 @@ function Connection:close(force)
         ok, err, timeout = self:send(encode_terminate())
     end
 
-    -- close socket even if sending terminate message failed
-    self.sock:close()
-    self.sock = nil
+    -- close socket even if sending terminate message failed, unless the send
+    -- method has closed it
+    if self.sock then
+        self.sock:close()
+        self.sock = nil
+    end
     if not force and not ok then
         -- failed to send terminate message
         return false, err, timeout

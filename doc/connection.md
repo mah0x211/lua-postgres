@@ -259,6 +259,8 @@ the messages received before it are discarded. if they include an `ErrorResponse
 executes an SQL query and returns the result.  
 before executing the query, the named parameters in the query are replaced with positional parameters with `connection:replace_named_params()` method.
 
+if it times out after a part of the query has been sent, the connection is closed because the rest of the query cannot be sent later. in this case, `connection:is_connected()` returns `false`.
+
 **Parameters**
 
 - `qry:string`: the SQL query.
