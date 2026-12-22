@@ -245,6 +245,8 @@ send the empty query message to the server for testing the connection.
 
 keep receiving messages until a `ReadyForQuery` message is received.
 
+the messages received before it are discarded. if they include an `ErrorResponse` message, it can be retrieved with the `connection:error_message()` method.
+
 **Returns**
 
 - `ok:boolean`: `true` if the `ReadyForQuery` message was received successfully.

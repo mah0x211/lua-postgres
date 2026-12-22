@@ -749,22 +749,22 @@ function Connection:ping()
     return true
 end
 
---- wait_ready keep receiving messages until a ReadyForQuery message is received
+--- wait_ready keep receiving messages until a ReadyForQuery message is received.
+--- the messages before it are discarded, but an ErrorResponse message can be
+--- retrieved with the error_message method.
 --- @return boolean ok
 --- @return any err
 --- @return boolean? timeout
 function Connection:wait_ready()
-    if self.ready_for_query then
-        return true
+    while not self.ready_for_query do
+        local msg, err, timeout = self:recv()
+        if not msg then
+            return false, err, timeout
+        elseif msg.type == 'ErrorResponse' then
+            self.error_response = msg
+        end
     end
-
-    local msg, err, timeout = self:recv()
-    if not msg then
-        return false, err, timeout
-    elseif msg.type == 'ReadyForQuery' then
-        return true
-    end
-    return false, errorf('wait for ReadyForQuery message but got %q', msg.type)
+    return true
 end
 
 --- query
