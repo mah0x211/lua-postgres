@@ -2,6 +2,7 @@ require('luacov')
 local testcase = require('testcase')
 local assert = require('assert')
 local new_pool = require('postgres.pool').new
+local new_pair = require('net.stream.unix').pair
 
 function testcase.new()
     -- test that create new pool initialized with default values
@@ -152,6 +153,26 @@ function testcase.release()
     assert.is_false(ok)
     assert.match(err, 'connection is closed')
     assert.is_nil(timeout)
+
+    -- test that connection is not pooled if a query has been sent partially.
+    -- the peer does not read, so that the query fills the socket buffers
+    conn = assert(pool:get())
+    conn.sock:close()
+    local pair = assert(new_pair())
+    conn.sock = pair[1]
+    assert(conn:set_send_timeout(0.05))
+    res, err, timeout = conn:query("SELECT '" ..
+                                       string.rep('x', 32 * 1024 * 1024) .. "'")
+    assert.is_nil(res)
+    assert.is_nil(err)
+    assert.is_true(timeout)
+    local nidle = pool:size_idle()
+    ok, err, timeout = pool:release(conn)
+    assert.is_false(ok)
+    assert.match(err, 'connection is closed')
+    assert.is_nil(timeout)
+    assert.equal(pool:size_idle(), nidle)
+    pair[2]:close()
 
     -- test that throws an error if connection is not managed by this pool
     err = assert.throws(pool.release, pool, conn2)
