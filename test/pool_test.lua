@@ -129,6 +129,14 @@ function testcase.release()
     assert.equal(assert(pool:get()), conn)
     assert.is_true(pool:release(conn))
 
+    -- test that connection is reused even if the result has not been read
+    conn = assert(pool:get())
+    assert(conn:query('SELECT generate_series(1, 5)'))
+    assert.is_true(pool:release(conn))
+    assert.equal(pool:size_idle(), 1)
+    assert.equal(assert(pool:get()), conn)
+    assert.is_true(pool:release(conn))
+
     -- test that connection is closed if destroy argument is true
     conn = assert(pool:get())
     assert(pool:release(conn, true))

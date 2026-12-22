@@ -306,6 +306,79 @@ function testcase.recv_after_command_complete()
     c:close(true)
 end
 
+function testcase.wait_ready()
+    local c = assert(new_connection())
+
+    -- test that unread messages are discarded by one call
+    for _, qry in ipairs({
+        'SELECT generate_series(1, 1000)',
+        'SELECT 1; SELECT 2; SELECT 3',
+    }) do
+        for _, method in ipairs({
+            'wait_ready',
+            'close',
+        }) do
+            local res = assert(c:query(qry))
+            assert.is_true(assert(res:get_rows()):next())
+            local ok, err, timeout
+            if method == 'close' then
+                ok, err, timeout = res:close()
+            else
+                ok, err, timeout = c:wait_ready()
+            end
+            assert.is_true(ok)
+            assert.is_nil(err)
+            assert.is_nil(timeout)
+            assert.equal(c:status(), 'idle')
+        end
+    end
+
+    -- test that the next query can be sent without reading the result
+    for _, params in ipairs({
+        {},
+        {
+            a = 'foo',
+        },
+    }) do
+        local qry = params.a and 'SELECT ${a} FROM generate_series(1, 5)' or
+                        'SELECT generate_series(1, 5)'
+        assert(c:query(qry, params))
+        assert.equal(select_values(c, 'SELECT 1'), {
+            '1',
+        })
+    end
+
+    -- test that an unread error does not fail, and can be retrieved
+    assert.is_nil(c:error_message())
+    assert(c:query('SELECT 1; SELECT 1/0'))
+    assert.is_true(c:wait_ready())
+    assert.match(c:error_message().message, 'division by zero')
+    assert.equal(c:status(), 'idle')
+    c:close()
+
+    -- test that it can be resumed after a timeout
+    local peer
+    c, peer = new_paired_connection()
+    assert(c:set_recv_timeout(0.05))
+    assert(peer:send(data_row('hello') .. data_row('world')))
+    local ok, err, timeout = c:wait_ready()
+    assert.is_false(ok)
+    assert.is_nil(err)
+    assert.is_true(timeout)
+    assert(peer:send(data_row('foo') .. 'Z' .. htonl(5) .. 'I'))
+    assert.is_true(c:wait_ready())
+
+    -- test that return false if the peer has closed
+    c.ready_for_query = nil
+    assert(peer:send(data_row('hello')))
+    peer:close()
+    ok, err, timeout = c:wait_ready()
+    assert.is_false(ok)
+    assert.is_nil(err)
+    assert.is_nil(timeout)
+    c:close(true)
+end
+
 function testcase.send_failure()
     local c = assert(new_connection())
     local admin = assert(new_connection())
