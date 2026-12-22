@@ -98,9 +98,11 @@ local function decode(s)
     end
 
     local v = {}
-    local consumed, err = unpack(v, 'b1Ls', s)
+    local consumed, err, again = unpack(v, 'b1Ls', s)
     if err then
         return nil, errorf('invalid CommandComplete message: %s', err)
+    elseif again then
+        return nil, nil, true
     end
 
     -- split tag with spaces

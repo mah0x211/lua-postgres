@@ -43,6 +43,14 @@ function testcase.decode()
     assert.is_nil(err)
     assert.is_true(again)
 
+    -- test that return again=true until the whole message is received
+    for i = 5, #s - 1 do
+        msg, err, again = decode(s:sub(1, i))
+        assert.is_nil(msg)
+        assert.is_nil(err)
+        assert.is_true(again)
+    end
+
     -- test that return error if length is not greater than 4
     msg, err, again = decode(concat {
         'C',
