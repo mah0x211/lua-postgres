@@ -2,6 +2,9 @@ require('luacov')
 local testcase = require('testcase')
 local assert = require('assert')
 local new_connection = require('postgres.connection').new
+local new_pair = require('net.stream.unix').pair
+local htonl = require('postgres.htonl')
+local htons = require('postgres.htons')
 local find = string.find
 local rep = string.rep
 local encode_message = require('postgres.message').encode
@@ -43,6 +46,99 @@ local function select_values(c, query)
         values[#values + 1] = select(2, rows:read())
     end
     return values
+end
+
+--- create a connection that receives the messages written to the peer socket
+--- instead of the messages of the server
+--- @return postgres.connection c
+--- @return net.stream.unix.Socket peer
+local function new_paired_connection()
+    local c = assert(new_connection())
+    c.sock:close()
+    local pair = assert(new_pair())
+    c.sock = pair[1]
+    c.ready_for_query = nil
+    return c, pair[2]
+end
+
+--- encode a DataRow message that has one column
+--- @param val string
+--- @return string msg
+local function data_row(val)
+    local body = htons(1) .. htonl(#val) .. val
+    return 'D' .. htonl(4 + #body) .. body
+end
+
+function testcase.recv_fragmented_message()
+    local c, peer = new_paired_connection()
+    local s = data_row('hello')
+
+    -- test that a message is kept until the rest of it is received
+    assert(c:set_recv_timeout(0.05))
+    for i = 1, #s - 1 do
+        assert(peer:send(s:sub(i, i)))
+        local msg, err, timeout = c:recv()
+        assert.is_nil(msg)
+        assert.is_nil(err)
+        assert.is_true(timeout)
+    end
+
+    -- test that the following message is not lost
+    assert(peer:send(s:sub(-1) .. data_row('world')))
+    for _, val in ipairs({
+        'hello',
+        'world',
+    }) do
+        local msg, err, timeout = c:recv()
+        assert.is_nil(err)
+        assert.is_nil(timeout)
+        assert.equal(msg.type, 'DataRow')
+        assert.equal(msg.values, {
+            val,
+        })
+    end
+
+    -- test that all return values are nil if the peer closes the connection in
+    -- the middle of a message
+    assert(peer:send(s:sub(1, 8)))
+    peer:close()
+    for _ = 1, 2 do
+        local msg, err, timeout = c:recv()
+        assert.is_nil(msg)
+        assert.is_nil(err)
+        assert.is_nil(timeout)
+    end
+    c:close(true)
+end
+
+function testcase.recv_large_message()
+    local c = assert(new_connection())
+    local size = 2 * 1024 * 1024
+    local res = assert(c:query("SELECT repeat('x', " .. size .. "), 'tail'"))
+    local rows = assert(res:get_rows())
+
+    -- test that the memory allocated to receive a message is proportional to its
+    -- size. it is about 5 to 12 times the size, depending on the Lua version. if
+    -- the received data is joined for every chunk, it is more than 200 times.
+    -- the garbage collector is stopped to measure it.
+    collectgarbage('collect')
+    collectgarbage('stop')
+    local before = collectgarbage('count')
+    local ok = rows:next()
+    local allocated = (collectgarbage('count') - before) * 1024
+    collectgarbage('restart')
+    assert.is_true(ok)
+    assert.less(allocated, size * 50)
+
+    -- test that the values are received correctly
+    local _, val = rows:read()
+    assert.equal(#val, size)
+    assert.is_nil(find(val, '[^x]'))
+    _, val = rows:read()
+    assert.equal(val, 'tail')
+    assert.is_false(rows:next())
+    assert.equal(rows.complete.nrow, 1)
+    c:close()
 end
 
 function testcase.send_failure()

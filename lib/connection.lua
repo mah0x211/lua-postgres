@@ -430,14 +430,27 @@ function Connection:recv()
     end
 
     while not self.ready_for_query do
-        local msg, err, again = decode_message(self.buf)
+        local msg, err, again, required = decode_message(self.buf)
         if again then
-            local s, timeout
-            s, err, timeout = self.sock:recv()
-            if not s then
-                return nil, err, timeout
-            end
-            self.buf = self.buf .. s
+            -- receive the required number of bytes. the chunks are joined only
+            -- once, because joining them one by one copies a large message
+            -- again for every chunk received.
+            local len = #self.buf
+            local chunks = {
+                self.buf,
+            }
+            repeat
+                local s, timeout
+                s, err, timeout = self.sock:recv()
+                if not s then
+                    -- keep the received data to resume after a timeout
+                    self.buf = concat(chunks)
+                    return nil, err, timeout
+                end
+                chunks[#chunks + 1] = s
+                len = len + #s
+            until len >= required
+            self.buf = concat(chunks)
         elseif not msg then
             return nil, err
         else
