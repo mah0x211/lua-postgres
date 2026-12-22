@@ -141,6 +141,43 @@ function testcase.recv_large_message()
     c:close()
 end
 
+function testcase.query_after_parameterized_query()
+    local c = assert(new_connection())
+    local params = {
+        a = 'foo',
+    }
+
+    -- test that the connection is ready after reading the result of a
+    -- parameterized query, whether it returns rows or not
+    assert(c:query('CREATE TEMP TABLE param_tbl (id text)'))
+    for _, qry in ipairs({
+        'INSERT INTO param_tbl VALUES (${a})',
+        'SELECT id FROM param_tbl WHERE id = ${a}',
+    }) do
+        for _ = 1, 3 do
+            local res, err, timeout = c:query(qry, params)
+            assert.is_nil(err)
+            assert.is_nil(timeout)
+            local rows = res:get_rows()
+            if rows then
+                assert.is_true(rows:next())
+                assert.is_true(rows:close())
+            else
+                assert.equal(res.type, 'CommandComplete')
+            end
+        end
+        assert.is_true(c:wait_ready())
+        assert.equal(c:status(), 'idle')
+    end
+
+    -- test that a query without parameters can be sent after that
+    assert(assert(c:query('SELECT ${a}', params)):get_rows():close())
+    assert.equal(select_values(c, 'SELECT 1'), {
+        '1',
+    })
+    c:close()
+end
+
 function testcase.send_failure()
     local c = assert(new_connection())
     local admin = assert(new_connection())

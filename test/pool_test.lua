@@ -118,6 +118,17 @@ function testcase.release()
     assert.equal(pool:size_idle(), 1)
     assert.is_false(conn:is_connected())
 
+    -- test that connection is reused after a parameterized query
+    conn = assert(pool:get())
+    local res = assert(conn:query('SELECT ${a}', {
+        a = 'foo',
+    }))
+    assert(res:get_rows():close())
+    assert.is_true(pool:release(conn))
+    assert.equal(pool:size_idle(), 1)
+    assert.equal(assert(pool:get()), conn)
+    assert.is_true(pool:release(conn))
+
     -- test that connection is closed if destroy argument is true
     conn = assert(pool:get())
     assert(pool:release(conn, true))

@@ -43,7 +43,6 @@ local encode_parse = encode_message.parse
 local encode_bind = encode_message.bind
 local encode_describe = encode_message.describe
 local encode_execute = encode_message.execute
-local encode_close = encode_message.close
 local encode_sync = encode_message.sync
 local decode_message = require('postgres.message').decode
 local new_scram = require('postgres.scram').new
@@ -863,12 +862,6 @@ function Connection:extended_query(query, values, max_rows)
         --  * ErrorResponse
         --  * NoticeResponse
         encode_execute(''), -- unnamed portal
-
-        -- close statement
-        -- the possible responses are:
-        --  * CloseComplete
-        --  * ErrorResponse
-        encode_close('statement', ''), -- unnamed statement
 
         -- sync
         -- the possible responses are:
