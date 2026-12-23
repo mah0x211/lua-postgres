@@ -708,6 +708,139 @@ function testcase.replace_named_params()
     assert.is_nil(err)
 end
 
+function testcase.list_params()
+    local c = assert(new_connection())
+
+    -- the order of traversal by next() is not specified. it differs from the
+    -- order of the indices if the values are not stored in the array part
+    local unordered = {
+        [5] = 'e',
+        [4] = 'd',
+        [3] = 'c',
+        [2] = 'b',
+        [1] = 'a',
+    }
+    for _, v in ipairs({
+        -- test that false does not terminate the list
+        {
+            list = {
+                true,
+                false,
+                true,
+            },
+            qry = '$1, $2, $3',
+            params = {
+                'TRUE',
+                'FALSE',
+                'TRUE',
+            },
+        },
+        {
+            list = {
+                false,
+            },
+            qry = '$1',
+            params = {
+                'FALSE',
+            },
+        },
+        {
+            list = {
+                1,
+                {
+                    false,
+                    2,
+                },
+                false,
+                {},
+                3,
+            },
+            qry = '$1, {$2, $3}, $4, {}, $5',
+            params = {
+                '1',
+                'FALSE',
+                '2',
+                'FALSE',
+                '3',
+            },
+        },
+        -- test that values are sorted by their indices
+        {
+            list = unordered,
+            qry = '$1, $2, $3, $4, $5',
+            params = {
+                'a',
+                'b',
+                'c',
+                'd',
+                'e',
+            },
+        },
+        {
+            list = {
+                unordered,
+                'f',
+            },
+            qry = '{$1, $2, $3, $4, $5}, $6',
+            params = {
+                'a',
+                'b',
+                'c',
+                'd',
+                'e',
+                'f',
+            },
+        },
+        -- test that values that are not in the sequence are placed after it
+        {
+            list = {
+                1,
+                2,
+                foo = 'foo',
+            },
+            qry = '$1, $2, $3',
+            params = {
+                '1',
+                '2',
+                'foo',
+            },
+        },
+    }) do
+        local qry, err, params = c:replace_named_params('${list}', {
+            list = v.list,
+        })
+        assert.is_nil(err)
+        assert.equal(qry, v.qry)
+        assert.equal(params, v.params)
+    end
+
+    -- test that false in the list is used by the server
+    local res = assert(c:query([[
+        SELECT COUNT(*) FROM (VALUES (true), (false)) t(b) WHERE b IN (${list})
+    ]], {
+        list = {
+            true,
+            false,
+        },
+    }))
+    local rows = assert(res:get_rows())
+    assert(rows:next())
+    assert.equal(select(2, rows:read()), '2')
+    assert(c:wait_ready())
+
+    -- test that an unsupported value in the list is an error
+    local qry, err = c:replace_named_params('${list}', {
+        list = {
+            false,
+            function()
+            end,
+        },
+    })
+    assert.is_nil(qry)
+    assert.match(err, 'invalid parameter "list": data type "function"')
+    c:close()
+end
+
 function testcase.number_params()
     local c = assert(new_connection())
 

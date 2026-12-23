@@ -27,6 +27,7 @@ local mathtype = math.type or function()
     -- there is no integer type before Lua 5.3
 end
 local concat = table.concat
+local sort = table.sort
 local pcall = pcall
 local type = type
 local tostring = tostring
@@ -704,6 +705,32 @@ local function stringify(val)
     return nil, typ
 end
 
+--- compare_keys sorts numbers in ascending order, and puts others after them
+--- @param a any
+--- @param b any
+--- @return boolean ok
+local function compare_keys(a, b)
+    if type(a) ~= 'number' then
+        return false
+    end
+    return type(b) ~= 'number' or a < b
+end
+
+--- list_values returns the values of a table sorted by their indices
+--- @param tbl table
+--- @return any[] values
+local function list_values(tbl)
+    local values = {}
+    for k in pairs(tbl) do
+        values[#values + 1] = k
+    end
+    sort(values, compare_keys)
+    for i = 1, #values do
+        values[i] = tbl[values[i]]
+    end
+    return values
+end
+
 --- replace_named_params
 --- @param query string
 --- @param params table<string, any>
@@ -740,10 +767,12 @@ function Connection:replace_named_params(query, params)
         local stack = {}
         local ctx = {
             ids = {},
-            tbl = val,
+            values = list_values(val),
+            idx = 1,
         }
-        ctx.idx, val = next(ctx.tbl)
-        while val do
+        val = ctx.values[1]
+        -- a value can be false
+        while val ~= nil do
             val, typ = stringify(val)
             if not val then
                 error(format(
@@ -757,19 +786,22 @@ function Connection:replace_named_params(query, params)
                 stack[#stack + 1] = ctx
                 ctx = {
                     ids = {},
-                    tbl = val,
+                    values = list_values(val),
+                    idx = 0,
                 }
             end
 
-            ctx.idx, val = next(ctx.tbl, ctx.idx)
-            if not val then
+            ctx.idx = ctx.idx + 1
+            val = ctx.values[ctx.idx]
+            if val == nil then
                 while #stack > 0 do
                     local child = ctx
                     ctx, stack[#stack] = stack[#stack], nil
                     ctx.ids[#ctx.ids + 1] =
                         '{' .. concat(child.ids, ', ') .. '}'
-                    ctx.idx, val = next(ctx.tbl, ctx.idx)
-                    if val then
+                    ctx.idx = ctx.idx + 1
+                    val = ctx.values[ctx.idx]
+                    if val ~= nil then
                         break
                     end
                 end

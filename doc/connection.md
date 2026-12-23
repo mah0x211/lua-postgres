@@ -204,6 +204,8 @@ converts a named parameter `${NAME}` in an SQL query to a positional parameter `
 
 a number is converted to a string that represents the same value. e.g. `0.1` is converted to `0.1`, and `0.1 + 0.2` is converted to `0.30000000000000004`. a floating point number that has no fraction is converted to an integer string if it is in the range of `bigint`. e.g. `10 / 2` is converted to `5`.
 
+a list is converted to positional parameters separated by commas, in the order of its indices.
+
 **Parameters**
 
 - `qry:string`: the SQL query.
