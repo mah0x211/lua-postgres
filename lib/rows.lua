@@ -33,6 +33,7 @@ local DEFAULT_DECODER = require('postgres.decoder').new()
 --- @field error string?
 --- @field is_timeout boolean?
 --- @field complete postgres.message.command_complete?
+--- @field suspended postgres.message.portal_suspended?
 local Rows = {}
 
 --- init
@@ -56,17 +57,19 @@ end
 function Rows:close()
     local conn = self.conn
     if not conn then
-        return self.complete ~= nil, self.error, self.is_timeout
+        return self.complete ~= nil or self.suspended ~= nil, self.error,
+               self.is_timeout
     end
 
     -- remove connection and row
     self.conn = nil
     self.row = nil
-    -- retrieve CommandComplete message
+    -- retrieve CommandComplete or PortalSuspended message
     while true do
         -- the allowed message types are;
         --  * DataRow
         --  * CommandComplete
+        --  * PortalSuspended
         --  * ErrorResponse
         local res, err, timeout = conn:recv()
         if not res then
@@ -80,12 +83,15 @@ function Rows:close()
         if res.type == 'CommandComplete' then
             self.complete = res
             return true
+        elseif res.type == 'PortalSuspended' then
+            self.suspended = res
+            return true
         elseif res.type == 'ErrorResponse' then
             self.error = errorf('[%s] %s', res.severity, res.message)
             return false, self.error
         elseif res.type ~= 'DataRow' then
             self.error = errorf(
-                             'DataRow|CommandComplete|ErrorResponse expected, got %q',
+                             'DataRow|CommandComplete|PortalSuspended|ErrorResponse expected, got %q',
                              res.type)
             -- close connection on unexpected message type
             conn:close()
@@ -111,6 +117,7 @@ function Rows:next()
     -- the allowed message types are;
     --  * DataRow
     --  * CommandComplete
+    --  * PortalSuspended
     --  * ErrorResponse
     local res, err, timeout = conn:recv()
     if not res then
@@ -129,14 +136,18 @@ function Rows:next()
         return true
     end
 
-    -- complete, error or unexpected message type
+    -- complete, suspended, error or unexpected message type
     if res.type == 'CommandComplete' then
         self.complete = res
+    elseif res.type == 'PortalSuspended' then
+        -- the server sends it instead of CommandComplete if the maximum number
+        -- of rows is reached
+        self.suspended = res
     elseif res.type == 'ErrorResponse' then
         self.error = errorf('[%s] %s', res.severity, res.message)
     else
         self.error = errorf(
-                         'DataRow|CommandComplete|ErrorResponse expected, got %q',
+                         'DataRow|CommandComplete|PortalSuspended|ErrorResponse expected, got %q',
                          res.type)
         -- close connection on unexpected message type
         conn:close()

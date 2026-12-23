@@ -293,7 +293,9 @@ if it times out after a part of the query has been sent, the connection is close
 
 - `qry:string`: the SQL query.
 - `params:table`: the parameters.
-- `max_rows:integer`: the maximum number of rows to return. if `nil` is passed, all rows are returned.
+- `max_rows:integer`: the maximum number of rows to return. if `nil` or `0` is passed, all rows are returned.
+    - the rest of the rows cannot be retrieved. a `SELECT` statement is not executed beyond this limit, but a statement such as `INSERT ... RETURNING` is executed for all rows.
+    - if the limit is reached, `rows.suspended` is set instead of `rows.complete`. see [postgres.rows](rows.md#ok-err-timeout--rowsnext) for details.
 
 **Returns**
 
