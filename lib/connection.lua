@@ -22,9 +22,15 @@
 --- assign to local
 local sub = string.sub
 local gsub = string.gsub
+local strformat = string.format
+local mathtype = math.type or function()
+    -- there is no integer type before Lua 5.3
+end
 local concat = table.concat
 local pcall = pcall
 local type = type
+local tostring = tostring
+local tonumber = tonumber
 local format = require('print').format
 local errorf = require('error').format
 local unpack = require('unpack')
@@ -653,6 +659,31 @@ function Connection:flush()
     return true
 end
 
+--- number2str converts a number to a string that represents the same value
+--- @param val number
+--- @return string str
+local function number2str(val)
+    if val ~= val then
+        -- tostring may return '-nan', which is not a valid numeric value
+        return 'nan'
+    elseif mathtype(val) ~= 'integer' and val % 1 == 0 and val >= -2 ^ 63 and
+        val < 2 ^ 63 then
+        -- an integer type of the server does not accept a fraction or an
+        -- exponent, so use all digits if the value is in the range of bigint
+        return strformat('%.0f', val)
+    end
+
+    -- tostring rounds a floating point number to 14 significant digits, so use
+    -- more digits only if the value is changed. 17 digits are always enough.
+    local str = tostring(val)
+    local prec = 15
+    while tonumber(str) ~= val and prec <= 17 do
+        str = strformat('%.' .. prec .. 'g', val)
+        prec = prec + 1
+    end
+    return str
+end
+
 --- stringify
 --- @param val any
 --- @return any val
@@ -666,7 +697,7 @@ local function stringify(val)
     elseif typ == 'boolean' then
         return val and 'TRUE' or 'FALSE', typ
     elseif typ == 'number' then
-        return tostring(val), typ
+        return number2str(val), typ
     elseif typ == 'table' then
         return val, typ
     end

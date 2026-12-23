@@ -708,6 +708,160 @@ function testcase.replace_named_params()
     assert.is_nil(err)
 end
 
+function testcase.number_params()
+    local c = assert(new_connection())
+
+    -- test that numbers are converted without changing the value
+    for _, v in ipairs({
+        {
+            0.1,
+            '0.1',
+        },
+        {
+            -1.5,
+            '-1.5',
+        },
+        {
+            0.1 + 0.2,
+            '0.30000000000000004',
+        },
+        {
+            1 / 3,
+            '0.3333333333333333',
+        },
+        {
+            0.123456789012345,
+            '0.123456789012345',
+        },
+        {
+            1234567890123456,
+            '1234567890123456',
+        },
+        {
+            10 / 2,
+            '5',
+        },
+        {
+            -1 / math.huge,
+            '-0',
+        },
+        {
+            1e14,
+            '100000000000000',
+        },
+        {
+            2 ^ 60,
+            '1152921504606846976',
+        },
+        {
+            -2 ^ 63,
+            '-9223372036854775808',
+        },
+        {
+            2 ^ 63,
+            '9.223372036854776e+18',
+        },
+        {
+            1e100,
+            '1e+100',
+        },
+    }) do
+        local val, str = v[1], v[2]
+        local _, err, params = c:replace_named_params('${v}, ${list}', {
+            v = val,
+            list = {
+                val,
+            },
+        })
+        assert.is_nil(err)
+        assert.equal(params, {
+            str,
+            str,
+        })
+
+        -- test that the server receives the same value
+        local res = assert(c:query('SELECT ${v}::float8', {
+            v = val,
+        }))
+        local rows = assert(res:get_rows())
+        assert(rows:next())
+        assert.equal(tonumber((select(2, rows:read()))), val)
+        assert(c:wait_ready())
+    end
+
+    -- test that floating point numbers in the range of bigint can be used as an
+    -- integer
+    for _, v in ipairs({
+        {
+            10 / 2,
+            '5',
+        },
+        {
+            1e14,
+            '100000000000000',
+        },
+        {
+            2 ^ 60,
+            '1152921504606846976',
+        },
+        {
+            -2 ^ 63,
+            '-9223372036854775808',
+        },
+    }) do
+        local res = assert(c:query('SELECT ${v}::bigint::text', {
+            v = v[1],
+        }))
+        local rows = assert(res:get_rows())
+        assert(rows:next())
+        assert.equal(select(2, rows:read()), v[2])
+        assert(c:wait_ready())
+    end
+
+    -- test that integers that cannot be represented by a floating point number
+    -- are not changed
+    if math.maxinteger then
+        local _, _, params = c:replace_named_params('${v}', {
+            v = math.maxinteger,
+        })
+        assert.equal(params, {
+            '9223372036854775807',
+        })
+    end
+
+    -- test that infinity can be converted
+    for str, val in pairs({
+        ['Infinity'] = math.huge,
+        ['-Infinity'] = -math.huge,
+    }) do
+        local res = assert(c:query('SELECT ${v}::float8', {
+            v = val,
+        }))
+        local rows = assert(res:get_rows())
+        assert(rows:next())
+        assert.equal(select(2, rows:read()), str)
+        assert(c:wait_ready())
+    end
+
+    -- test that NaN can be converted regardless of its sign. the sign of 0 / 0
+    -- depends on the platform, so use both signs
+    local nan = 0 / 0
+    for _, val in ipairs({
+        nan,
+        -nan,
+    }) do
+        local res = assert(c:query('SELECT ${v}::float8, ${v}::numeric', {
+            v = val,
+        }))
+        local rows = assert(res:get_rows())
+        assert(rows:next())
+        assert.equal(select(2, rows:read()), 'NaN')
+        assert.equal(select(2, rows:read()), 'NaN')
+        assert(c:wait_ready())
+    end
+    c:close()
+end
+
 function testcase.query()
     local c = assert(new_connection())
 
