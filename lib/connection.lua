@@ -975,7 +975,8 @@ function Connection:extended_query(query, values, max_rows)
         --  * EmptyQueryResponse
         --  * ErrorResponse
         --  * NoticeResponse
-        encode_execute(''), -- unnamed portal
+        --  * PortalSuspended (if max_rows is reached)
+        encode_execute('', max_rows), -- unnamed portal
 
         -- sync
         -- the possible responses are:

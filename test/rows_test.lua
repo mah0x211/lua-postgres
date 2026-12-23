@@ -34,6 +34,111 @@ function testcase.next()
     assert.is_false(rows:next())
 end
 
+function testcase.max_rows()
+    local c = assert(new_connection())
+    local function read_all(rows)
+        local list = {}
+        while rows:next() do
+            list[#list + 1] = select(2, rows:read())
+        end
+        return list
+    end
+
+    -- test that the number of rows is limited to max_rows
+    for _, v in ipairs({
+        {
+            max_rows = 2,
+            rows = {
+                '1',
+                '2',
+            },
+            suspended = true,
+        },
+        -- the server does not know whether there are more rows
+        {
+            max_rows = 3,
+            rows = {
+                '1',
+                '2',
+                '3',
+            },
+            suspended = true,
+        },
+        {
+            max_rows = 4,
+            rows = {
+                '1',
+                '2',
+                '3',
+            },
+        },
+        {
+            max_rows = 0,
+            rows = {
+                '1',
+                '2',
+                '3',
+            },
+        },
+    }) do
+        for _, params in ipairs({
+            {},
+            {
+                n = 3,
+            },
+        }) do
+            local qry = 'SELECT generate_series(1, ' ..
+                            (params.n and '${n}::int' or '3') .. ')'
+            local res = assert(c:query(qry, params, v.max_rows))
+            local rows = assert(res:get_rows())
+            assert.equal(read_all(rows), v.rows)
+            assert.is_nil(rows.error)
+            if v.suspended then
+                assert.is_nil(rows.complete)
+                assert.match(rows.suspended,
+                             '^postgres%.message%.portal_suspended: ', false)
+            else
+                assert.is_nil(rows.suspended)
+                assert.equal(rows.complete.nrow, 3)
+            end
+
+            -- test that close returns true after all rows have been read
+            local ok, err, timeout = rows:close()
+            assert.is_true(ok)
+            assert.is_nil(err)
+            assert.is_nil(timeout)
+        end
+    end
+
+    -- test that the rows can be closed before all rows are read
+    local res = assert(c:query('SELECT generate_series(1, 3)', nil, 2))
+    local rows = assert(res:get_rows())
+    assert(rows:next())
+    local ok, err, timeout = rows:close()
+    assert.is_true(ok)
+    assert.is_nil(err)
+    assert.is_nil(timeout)
+    assert.is_nil(rows.complete)
+    assert.match(rows.suspended, '^postgres%.message%.portal_suspended: ', false)
+
+    -- test that the connection can be used in the same transaction
+    assert(c:query('BEGIN'))
+    res = assert(c:query('SELECT generate_series(1, 3)', nil, 1))
+    rows = assert(res:get_rows())
+    assert.equal(read_all(rows), {
+        '1',
+    })
+    res = assert(c:query('SELECT generate_series(1, 2)'))
+    rows = assert(res:get_rows())
+    assert.equal(read_all(rows), {
+        '1',
+        '2',
+    })
+    assert(rows.complete)
+    assert(c:query('ROLLBACK'))
+    assert(c:close())
+end
+
 function testcase.readat()
     local c = assert(new_connection())
     local res = assert(c:query([[

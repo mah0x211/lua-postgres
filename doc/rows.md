@@ -19,7 +19,7 @@ create a new instance of `postgres.rows`.
 
 ## ok, err, timeout = rows:close()
 
-retrieve the message from the server until the [CommandComplete](message/command_complete.md) or [ErrorResponse](message/error_response.md) message is received.
+retrieve the message from the server until the [CommandComplete](message/command_complete.md), `PortalSuspended` or [ErrorResponse](message/error_response.md) message is received.
 
 **Returns**
 
@@ -32,6 +32,11 @@ retrieve the message from the server until the [CommandComplete](message/command
 
 retrieve the next `DataRow` message and reset the column position to the first column.  
 if the `DataRow` message is received, it returns `true`, otherwise it returns `false`.
+
+if there are no more rows, one of the following properties is set.
+
+- `rows.complete:postgres.message.command_complete`: all rows were retrieved.
+- `rows.suspended:postgres.message.portal_suspended`: the number of rows reached the `max_rows` argument of the [connection:query()](connection.md#msg-err-timeout--connectionquery-qry--params--max_rows-) method. it is also set if the query has exactly `max_rows` rows.
 
 **Returns**
 
